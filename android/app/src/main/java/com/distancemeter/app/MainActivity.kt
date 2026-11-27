@@ -18,7 +18,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,26 +29,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -58,9 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -68,7 +67,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val AppleMeasureYellow = Color(0xFFFFD60A)
+private val AppleGreen = Color(0xFF30D158)
+private val IosDarkSurface = Color(0xFF1C1C1E)
 
 class MainActivity : ComponentActivity() {
 
@@ -77,43 +81,18 @@ class MainActivity : ComponentActivity() {
         val deviceProfile = DeviceCapabilityManager.detectDeviceProfile(this)
 
         setContent {
-            DistanceMeterTheme(tier = deviceProfile.tier) {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = AppleMeasureYellow,
+                    surface = IosDarkSurface,
+                    background = Color.Black,
+                    onSurface = Color.White
+                )
+            ) {
                 DistanceMeterScreen(deviceProfile = deviceProfile)
             }
         }
     }
-}
-
-@Composable
-private fun DistanceMeterTheme(
-    tier: PerformanceTier,
-    content: @Composable () -> Unit
-) {
-    val useDark = when (tier) {
-        PerformanceTier.LITE -> false // Maksymalna czytelność i brak zbędnych przełączeń na starszych urządzeniach
-        PerformanceTier.STANDARD, PerformanceTier.ULTRA -> isSystemInDarkTheme()
-    }
-
-    val colorScheme = if (useDark) {
-        darkColorScheme(
-            primary = Color(0xFF3B82F6),
-            surface = Color(0xFF111827),
-            background = Color(0xFF0B0F19),
-            onSurface = Color(0xFFF8FAFC)
-        )
-    } else {
-        lightColorScheme(
-            primary = Color(0xFF2563EB),
-            surface = Color(0xFFFFFFFF),
-            background = Color(0xFFF8FAFC),
-            onSurface = Color(0xFF0F172A)
-        )
-    }
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        content = content
-    )
 }
 
 @Composable
@@ -134,15 +113,14 @@ private fun DistanceMeterScreen(deviceProfile: DeviceProfile) {
     }
 
     var phoneHeightCm by remember { mutableFloatStateOf(140f) }
-    var focalLengthMm by remember { mutableFloatStateOf(26f) }
-    var useArCoreIfAvailable by remember { mutableStateOf(deviceProfile.isArCoreSupported) }
     var showSettings by remember { mutableStateOf(false) }
+    var pitchTareOffsetDeg by remember { mutableFloatStateOf(0f) }
 
     var orientation by remember { mutableStateOf(SensorOrientation()) }
     var pointA by remember { mutableStateOf<GroundPoint?>(null) }
     var pointB by remember { mutableStateOf<GroundPoint?>(null) }
 
-    // W LITE odczytujemy czujniki nieco rzadziej dla oszczędności baterii i CPU
+    // Cicha optymalizacja częstotliwości czujników w zależności od możliwości telefonu
     val samplingRate = if (tier == PerformanceTier.LITE) {
         SensorManager.SENSOR_DELAY_NORMAL
     } else {
@@ -176,16 +154,18 @@ private fun DistanceMeterScreen(deviceProfile: DeviceProfile) {
         }
     }
 
-    val cardElevation = if (tier == PerformanceTier.LITE) 0.dp else 6.dp
-    val surfaceModifier = if (tier == PerformanceTier.LITE) {
+    val relativePitchDeg = orientation.pitchFromHorizonDeg - pitchTareOffsetDeg
+    val relativeSlopePct = SensorDistanceCalculator.computeSlopePercent(relativePitchDeg)
+
+    val rootModifier = if (tier == PerformanceTier.LITE) {
         Modifier.fillMaxSize()
     } else {
         Modifier.fillMaxSize().animateContentSize()
     }
 
-    Surface(modifier = surfaceModifier, color = MaterialTheme.colorScheme.background) {
+    Surface(modifier = rootModifier, color = Color.Black) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 1. Podgląd kamery (CameraX z bezpiecznym fallbackiem przy braku uprawnień)
+            // 1. Pełnoekranowy podgląd kamery (CameraX)
             if (hasCameraPermission) {
                 CameraPreviewView(
                     modifier = Modifier.fillMaxSize(),
@@ -195,190 +175,243 @@ private fun DistanceMeterScreen(deviceProfile: DeviceProfile) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF0F172A))
+                        .background(Color.Black)
                         .padding(24.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "Wymagany dostęp do kamery do wyświetlania celownika",
+                        text = "Włącz kamerę, aby mierzyć odległość i nachylenie",
                         color = Color.White,
                         fontSize = 16.sp
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                        Text("Włącz kamerę")
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Button(
+                        onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AppleMeasureYellow,
+                            contentColor = Color.Black
+                        )
+                    ) {
+                        Text("Włącz kamerę", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
-            // 2. Celownik na środku ekranu (w trybie ULTRA dodatkowe prowadnice precyzyjne API 37+)
-            CenterCrosshairOverlay(
+            // 2. Celownik w stylu iPhone Miarka + poziomica akcelerometru
+            AppleStyleCrosshairOverlay(
                 isAimValid = orientation.isAimValidForGround,
                 hasPointA = pointA != null,
-                tier = tier
+                rollDeg = orientation.rollDeg.toFloat(),
+                enablePrecisionRing = tier == PerformanceTier.ULTRA && Build.VERSION.SDK_INT >= 37
             )
 
-            // 3. Górny pasek informacyjny i przycisk ustawień
+            // 3. Górny pasek iOS z odczytem poziomicy i przyciskami Wyczyść / Ustawienia
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 18.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = "Tryb ${tier.name} · H: ${phoneHeightCm.roundToInt()} cm",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    // W LITE ukrywamy szczegółową telemetrię czujników dla przejrzystości
-                    if (tier != PerformanceTier.LITE) {
-                        val modeText = if (useArCoreIfAvailable && deviceProfile.isArCoreSupported) {
-                            "ARCore + Czujniki"
-                        } else {
-                            orientation.sensorSourceLabel
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.58f)
+                ) {
+                    TextButton(
+                        onClick = {
+                            pointA = null
+                            pointB = null
                         }
-                        Text(
-                            text = "$modeText · Kąt: ${orientation.tiltFromNadirDeg.roundToInt()}°",
-                            color = Color(0xFFCBD5E1),
-                            fontSize = 11.sp
-                        )
+                    ) {
+                        Text("Wyczyść", color = Color.White, fontSize = 13.sp)
                     }
                 }
 
-                IconButton(onClick = { showSettings = true }) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Ustawienia",
-                        tint = Color.White
+                // Pigułka poziomicy akcelerometru
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.62f),
+                    onClick = {
+                        pitchTareOffsetDeg = if (abs(pitchTareOffsetDeg) > 0.1f) {
+                            0f
+                        } else {
+                            orientation.pitchFromHorizonDeg.toFloat()
+                        }
+                    }
+                ) {
+                    Text(
+                        text = String.format(
+                            java.util.Locale.US,
+                            "%.1f° (%.0f%%) · Poziom %.1f°",
+                            relativePitchDeg,
+                            relativeSlopePct,
+                            orientation.rollDeg
+                        ),
+                        color = if (abs(orientation.rollDeg) <= 2.0) AppleGreen else Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.58f)
+                ) {
+                    IconButton(onClick = { showSettings = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Ustawienia",
+                            tint = Color.White
+                        )
+                    }
                 }
             }
 
-            // 4. Funkcja dostępna wyłącznie od API 37 (Android 17+) - bezpiecznie chroniona przed NoSuchMethodError
-            if (tier == PerformanceTier.ULTRA && Build.VERSION.SDK_INT >= 37) {
-                UltraApi37PrecisionBanner(
+            if (Build.VERSION.SDK_INT >= 37 && tier == PerformanceTier.ULTRA) {
+                EnableApi37OpticalHint(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 68.dp),
-                    focalLengthMm = focalLengthMm
+                        .padding(top = 74.dp)
                 )
             }
 
-            // 5. Dolny panel pomiaru: Wynik na żywo + Przyciski Punkt A / Punkt B / Reset
-            Card(
+            // 4. Dolny panel pomiaru w stylu iPhone Miarka (wynik + okrągły przycisk +)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .padding(16.dp),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = cardElevation),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
-                )
+                    .padding(horizontal = 20.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.68f)
                 ) {
-                    if (!orientation.isAimValidForGround) {
-                        Text(
-                            text = "Skieruj celownik w dół na powierzchnię",
-                            color = Color(0xFFD97706),
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp
-                        )
-                    } else if (liveDistanceMeters != null) {
-                        val (metersText, cmText) = SensorDistanceCalculator.formatMetersAndCm(liveDistanceMeters)
-                        Text(
-                            text = if (pointB == null) "Odległość na żywo (A → celownik)" else "Zmierzona odległość (A → B)",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = metersText,
-                                fontSize = 30.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "($cmText)",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    } else {
-                        val previewDist = liveAimPoint?.horizontalDistanceMeters
-                        val hintText = if (previewDist != null) {
-                            val (_, cm) = SensorDistanceCalculator.formatMetersAndCm(previewDist)
-                            "Dystans do celu: $cm · Wyznacz Punkt A"
-                        } else {
-                            "Wyceluj w punkt początkowy i naciśnij Punkt A"
-                        }
-                        Text(
-                            text = hintText,
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Button(
-                            onClick = {
-                                if (pointA == null) {
-                                    pointA = liveAimPoint
-                                } else {
-                                    pointB = liveAimPoint
-                                }
-                            },
-                            enabled = liveAimPoint != null && pointB == null,
-                            modifier = Modifier.weight(1f).height(48.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary
-                            )
-                        ) {
+                        if (!orientation.isAimValidForGround) {
                             Text(
-                                text = when {
-                                    pointA == null -> "Ustaw Punkt A"
-                                    pointB == null -> "Ustaw Punkt B"
-                                    else -> "Zablokowano A → B"
+                                text = "Skieruj kamerę lekko w dół",
+                                color = AppleMeasureYellow,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        } else if (liveDistanceMeters != null) {
+                            val (metersText, cmText) = SensorDistanceCalculator.formatMetersAndCm(liveDistanceMeters)
+                            Text(
+                                text = if (pointB == null) "Odległość na żywo" else "Zmierzono A → B",
+                                color = Color(0xFFA1A1AA),
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = "$metersText  ($cmText)",
+                                color = Color.White,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            val previewDist = liveAimPoint?.horizontalDistanceMeters
+                            Text(
+                                text = if (previewDist != null) {
+                                    val (mText, cmText) = SensorDistanceCalculator.formatMetersAndCm(previewDist)
+                                    "Dystans: $mText ($cmText) · Dodaj punkt"
+                                } else {
+                                    "Wyceluj i naciśnij +"
                                 },
+                                color = Color.White,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
+                    }
+                }
 
-                        OutlinedButton(
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Reset
+                    IconButton(
+                        onClick = {
+                            pointA = null
+                            pointB = null
+                        },
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.58f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Reset",
+                            tint = Color.White
+                        )
+                    }
+
+                    // Główny okrągły przycisk + (identyczny z iPhone Miarka)
+                    Box(
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(CircleShape)
+                            .border(3.dp, Color.White, CircleShape)
+                            .padding(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (liveAimPoint != null && pointB == null) Color.White else Color.White.copy(alpha = 0.4f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        IconButton(
                             onClick = {
-                                pointA = null
-                                pointB = null
+                                if (pointA == null) {
+                                    pointA = liveAimPoint
+                                } else if (pointB == null) {
+                                    pointB = liveAimPoint
+                                } else {
+                                    pointA = liveAimPoint
+                                    pointB = null
+                                }
                             },
-                            modifier = Modifier.height(48.dp)
+                            enabled = liveAimPoint != null,
+                            modifier = Modifier.fillMaxSize()
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Reset",
-                                modifier = Modifier.size(18.dp)
+                                imageVector = Icons.Default.Add,
+                                contentDescription = if (pointA == null) "Dodaj Punkt A" else "Dodaj Punkt B",
+                                tint = Color.Black,
+                                modifier = Modifier.size(34.dp)
                             )
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text("Reset")
+                        }
+                    }
+
+                    // Tarowanie kąta 0°
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.58f),
+                        modifier = Modifier.size(52.dp),
+                        onClick = {
+                            pitchTareOffsetDeg = if (abs(pitchTareOffsetDeg) > 0.1f) {
+                                0f
+                            } else {
+                                orientation.pitchFromHorizonDeg.toFloat()
+                            }
+                        }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "0°",
+                                color = if (abs(pitchTareOffsetDeg) > 0.1f) AppleMeasureYellow else Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -388,13 +421,8 @@ private fun DistanceMeterScreen(deviceProfile: DeviceProfile) {
 
     if (showSettings) {
         SettingsDialog(
-            deviceProfile = deviceProfile,
             phoneHeightCm = phoneHeightCm,
             onHeightChange = { phoneHeightCm = it },
-            focalLengthMm = focalLengthMm,
-            onFocalLengthChange = { focalLengthMm = it },
-            useArCore = useArCoreIfAvailable,
-            onUseArCoreChange = { useArCoreIfAvailable = it },
             onDismiss = { showSettings = false }
         )
     }
@@ -416,7 +444,6 @@ private fun CameraPreviewView(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                // COMPATIBLE zużywa mniej zasobów GPU na starszych/budżetowych układach (np. Galaxy A02)
                 implementationMode = if (usePerformancePreview) {
                     PreviewView.ImplementationMode.COMPATIBLE
                 } else {
@@ -439,7 +466,7 @@ private fun CameraPreviewView(
                         preview
                     )
                 } catch (_: Exception) {
-                    // Bezpieczne pominięcie w przypadku braku tylnej kamery w emulatorze
+                    // Brak tylnej kamery w emulatorze
                 }
             }, ContextCompat.getMainExecutor(context))
         }
@@ -447,131 +474,100 @@ private fun CameraPreviewView(
 }
 
 @Composable
-private fun CenterCrosshairOverlay(
+private fun AppleStyleCrosshairOverlay(
     isAimValid: Boolean,
     hasPointA: Boolean,
-    tier: PerformanceTier
+    rollDeg: Float,
+    enablePrecisionRing: Boolean
 ) {
     Canvas(modifier = Modifier.fillMaxSize()) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         val reticleColor = when {
-            !isAimValid -> Color(0xFFF59E0B)
-            hasPointA -> Color(0xFF3B82F6)
+            !isAimValid -> AppleMeasureYellow
+            hasPointA -> AppleMeasureYellow
             else -> Color.White
         }
 
-        val radius = if (tier == PerformanceTier.ULTRA) 24.dp.toPx() else 18.dp.toPx()
-        val arm = 12.dp.toPx()
+        val outerRadius = 22.dp.toPx()
 
         drawCircle(
-            color = reticleColor,
-            radius = radius,
+            color = reticleColor.copy(alpha = 0.85f),
+            radius = outerRadius,
             center = Offset(cx, cy),
             style = Stroke(width = 2.dp.toPx())
         )
         drawCircle(
             color = reticleColor,
-            radius = 3.dp.toPx(),
+            radius = 3.5.dp.toPx(),
             center = Offset(cx, cy)
         )
-        drawLine(reticleColor, Offset(cx - radius - arm, cy), Offset(cx - radius + 4f, cy), 2.dp.toPx())
-        drawLine(reticleColor, Offset(cx + radius - 4f, cy), Offset(cx + radius + arm, cy), 2.dp.toPx())
-        drawLine(reticleColor, Offset(cx, cy - radius - arm), Offset(cx, cy - radius + 4f), 2.dp.toPx())
-        drawLine(reticleColor, Offset(cx, cy + radius - 4f), Offset(cx, cy + radius + arm), 2.dp.toPx())
+
+        if (enablePrecisionRing) {
+            drawCircle(
+                color = Color.White.copy(alpha = 0.35f),
+                radius = outerRadius + 8.dp.toPx(),
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.dp.toPx())
+            )
+        }
+
+        // Poziomica akcelerometru po bokach celownika
+        val levelColor = if (abs(rollDeg) <= 2f) AppleGreen else Color.White.copy(alpha = 0.55f)
+        rotate(degrees = -rollDeg.coerceIn(-45f, 45f), pivot = Offset(cx, cy)) {
+            val inner = outerRadius + 8.dp.toPx()
+            val outer = outerRadius + 22.dp.toPx()
+            drawLine(levelColor, Offset(cx - outer, cy), Offset(cx - inner, cy), 2.dp.toPx())
+            drawLine(levelColor, Offset(cx + inner, cy), Offset(cx + outer, cy), 2.dp.toPx())
+        }
     }
 }
 
 @RequiresApi(37)
 @Composable
-private fun UltraApi37PrecisionBanner(
-    modifier: Modifier = Modifier,
-    focalLengthMm: Float
-) {
+private fun EnableApi37OpticalHint(modifier: Modifier = Modifier) {
     Surface(
-        modifier = modifier.padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF1D4ED8).copy(alpha = 0.88f)
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Black.copy(alpha = 0.55f)
     ) {
         Text(
-            text = "Android 17 ULTRA · Stabilizacja optyczna (${focalLengthMm.roundToInt()} mm)",
+            text = "Stabilizacja optyczna aktywna",
             color = Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
         )
     }
 }
 
 @Composable
 private fun SettingsDialog(
-    deviceProfile: DeviceProfile,
     phoneHeightCm: Float,
     onHeightChange: (Float) -> Unit,
-    focalLengthMm: Float,
-    onFocalLengthChange: (Float) -> Unit,
-    useArCore: Boolean,
-    onUseArCoreChange: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Ustawienia kalibracji") },
+        containerColor = IosDarkSurface,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = { Text("Kalibracja wysokości") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Urządzenie: API ${deviceProfile.sdkInt} · RAM ${String.format(java.util.Locale.US, "%.1f", deviceProfile.totalRamGb)} GB · Tryb ${deviceProfile.tier.name}",
-                    fontSize = 12.sp
+                    text = "Wysokość trzymania telefonu: ${phoneHeightCm.roundToInt()} cm",
+                    fontWeight = FontWeight.Medium
                 )
-
-                Column {
-                    Text(
-                        text = "Wysokość trzymania telefonu: ${phoneHeightCm.roundToInt()} cm",
-                        fontWeight = FontWeight.Medium
-                    )
-                    Slider(
-                        value = phoneHeightCm,
-                        onValueChange = onHeightChange,
-                        valueRange = 60f..220f
-                    )
-                }
-
-                // W trybie STANDARD i ULTRA odblokowujemy dokładną regulację ogniskowej i ARCore
-                if (deviceProfile.tier != PerformanceTier.LITE) {
-                    Column {
-                        Text(
-                            text = "Ogniskowa obiektywu: ${focalLengthMm.roundToInt()} mm",
-                            fontWeight = FontWeight.Medium
-                        )
-                        Slider(
-                            value = focalLengthMm,
-                            onValueChange = onFocalLengthChange,
-                            valueRange = 18f..50f
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (deviceProfile.isArCoreSupported) "Użyj ARCore (wykryto)" else "ARCore niedostępny (tryb czujników)",
-                            fontSize = 13.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = useArCore,
-                            onCheckedChange = onUseArCoreChange,
-                            enabled = deviceProfile.isArCoreSupported
-                        )
-                    }
-                }
+                Slider(
+                    value = phoneHeightCm,
+                    onValueChange = onHeightChange,
+                    valueRange = 60f..220f
+                )
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Gotowe")
+                Text("Gotowe", color = AppleMeasureYellow)
             }
         }
     )

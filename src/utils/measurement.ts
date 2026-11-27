@@ -105,6 +105,47 @@ export function isAimValidForGround(tiltFromNadirDeg: number): boolean {
   return tiltFromNadirDeg >= MIN_TILT_FROM_NADIR_DEG && tiltFromNadirDeg <= MAX_TILT_FROM_NADIR_DEG;
 }
 
+export interface AccelerometerInclination {
+  tiltFromNadirDeg: number;
+  pitchFromHorizonDeg: number;
+  rollDeg: number;
+  slopePercent: number;
+}
+
+export function computeSlopePercent(angleDeg: number): number {
+  const clamped = Math.min(85, Math.max(0, Math.abs(angleDeg)));
+  return Math.tan((clamped * Math.PI) / 180) * 100;
+}
+
+/**
+ * Wyznacza nachylenie telefonu na podstawie wektora grawitacji z akcelerometru (ax, ay, az):
+ * - tiltFromNadirDeg: 0° = kamera skierowana prosto w dół, 90° = horyzont
+ * - pitchFromHorizonDeg: 0° = poziom (horyzont), +90° = pionowo w dół, wartości ujemne = w górę
+ * - rollDeg: przechył boczny (0° = telefon trzymany poziomo)
+ */
+export function computeInclinationFromGravity(
+  ax: number,
+  ay: number,
+  az: number
+): AccelerometerInclination | null {
+  const norm = Math.hypot(ax, ay, az);
+  if (!Number.isFinite(norm) || norm < 0.5) {
+    return null;
+  }
+
+  const cosTilt = Math.max(-1, Math.min(1, az / norm));
+  const tiltFromNadirDeg = (Math.acos(cosTilt) * 180) / Math.PI;
+  const pitchFromHorizonDeg = 90 - tiltFromNadirDeg;
+  const rollDeg = (Math.atan2(ax, ay) * 180) / Math.PI;
+
+  return {
+    tiltFromNadirDeg,
+    pitchFromHorizonDeg,
+    rollDeg,
+    slopePercent: computeSlopePercent(pitchFromHorizonDeg),
+  };
+}
+
 export function projectGroundPoint(
   phoneHeightCm: number,
   tiltFromNadirDeg: number,

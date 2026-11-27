@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateDistanceBetween,
+  computeInclinationFromGravity,
+  computeSlopePercent,
   formatMeasurement,
   projectGroundPoint,
   projectWorldPointToScreen,
@@ -67,4 +69,22 @@ test('formatMeasurement and shortestAngleDiffDeg format cleanly', () => {
   assert.equal(formatted.cmLabel, '185 cm');
   assert.equal(formatted.cmValue, 185);
   assert.equal(shortestAngleDiffDeg(350, 10), 20);
+});
+
+test('computeInclinationFromGravity derives tilt, pitch, roll and slope% from accelerometer vector', () => {
+  // Upright phone looking at horizon: ay = 9.81, az = 0
+  const horizon = computeInclinationFromGravity(0, 9.81, 0);
+  assert.ok(horizon);
+  assert.ok(Math.abs(horizon.tiltFromNadirDeg - 90) < 1e-4);
+  assert.ok(Math.abs(horizon.pitchFromHorizonDeg - 0) < 1e-4);
+  assert.ok(Math.abs(horizon.rollDeg - 0) < 1e-4);
+
+  // Tilted 35 degrees down toward floor: ay = cos(35), az = sin(35)
+  const rad35 = (35 * Math.PI) / 180;
+  const tiltedDown = computeInclinationFromGravity(0, 9.81 * Math.cos(rad35), 9.81 * Math.sin(rad35));
+  assert.ok(tiltedDown);
+  assert.ok(Math.abs(tiltedDown.tiltFromNadirDeg - 55) < 1e-4);
+  assert.ok(Math.abs(tiltedDown.pitchFromHorizonDeg - 35) < 1e-4);
+  assert.ok(Math.abs(computeSlopePercent(45) - 100) < 1e-4);
+  assert.equal(computeInclinationFromGravity(0, 0, 0), null);
 });
