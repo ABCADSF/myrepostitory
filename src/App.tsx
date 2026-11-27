@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Settings, Sparkles, Trash2 } from 'lucide-react';
+import { ExternalLink, Settings, Sparkles, Trash2 } from 'lucide-react';
 import { CodeExplorer } from './components/CodeExplorer';
 import { SettingsModal } from './components/SettingsModal';
 import {
@@ -52,6 +52,7 @@ export default function App() {
   const [aiEstimate, setAiEstimate] = useState<AiDistanceEstimate | null>(null);
   const [isEstimatingAi, setIsEstimatingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiNeedsNewTab, setAiNeedsNewTab] = useState(false);
 
   // Obsługa rzeczywistego akcelerometru telefonu w przeglądarce (DeviceMotionEvent + DeviceOrientationEvent)
   useEffect(() => {
@@ -201,19 +202,30 @@ export default function App() {
   };
 
   const runAiEstimation = async () => {
+    // Próba odblokowania ciasteczek sesyjnych w ramce iframe (Firefox Enhanced Tracking Protection)
+    if (typeof window !== 'undefined' && window.self !== window.top && typeof document.requestStorageAccess === 'function') {
+      try {
+        await document.requestStorageAccess();
+      } catch {
+        // Jeśli przeglądarka zablokuje Storage Access, obsłużymy przekierowanie poniżej
+      }
+    }
+
     const captured = await viewfinderRef.current?.captureFrameBase64();
     if (!captured) {
       viewfinderRef.current?.enableCamera();
+      setAiNeedsNewTab(false);
       setAiError('Najpierw włącz kamerę (lub wgraj zdjęcie), a następnie kliknij „Zmierz AI”, aby zmierzyć odległość.');
       return;
     }
 
     setIsEstimatingAi(true);
     setAiError(null);
+    setAiNeedsNewTab(false);
     try {
       const response = await fetch('/api/estimate-distance', {
         method: 'POST',
-        credentials: 'same-origin',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
@@ -234,11 +246,19 @@ export default function App() {
           data = JSON.parse(rawText) as Partial<AiDistanceEstimate> & { error?: string };
         } catch {
           const looksLikeHtml = rawText.trimStart().startsWith('<') || contentType.includes('text/html');
-          throw new Error(
-            looksLikeHtml
-              ? `Backend AI zwrócił stronę HTML zamiast danych JSON (HTTP ${response.status}). Odśwież całą stronę w przeglądarce (F5) i spróbuj ponownie.`
-              : `Serwer zwrócił nieprawidłowy format odpowiedzi (HTTP ${response.status}).`
-          );
+          if (looksLikeHtml) {
+            const isAppIndexHtml = rawText.includes('Miernik Odległości') || rawText.includes('/src/main.tsx');
+            setAiNeedsNewTab(true);
+            if (isAppIndexHtml) {
+              throw new Error(
+                'Ten adres działa bez serwera API (serwer zwrócił index.html zamiast /api/estimate-distance). Otwórz podgląd roboczy aplikacji (ais-dev) lub opublikuj ją ponownie.'
+              );
+            }
+            throw new Error(
+              'Firefox lub ustawienia prywatności zablokowały ciasteczko sesyjne w ramce podglądu. Kliknij przycisk poniżej, aby otworzyć aplikację bezpośrednio w nowej karcie.'
+            );
+          }
+          throw new Error(`Serwer zwrócił nieprawidłowy format odpowiedzi (HTTP ${response.status}).`);
         }
       }
       if (!response.ok) {
@@ -440,9 +460,20 @@ export default function App() {
                 ) : aiError ? (
                   <div
                     data-testid="ai-error"
-                    className="rounded-2xl bg-amber-500/15 border border-amber-500/40 p-3 text-xs text-amber-200 leading-relaxed break-words overflow-hidden"
+                    className="rounded-2xl bg-amber-500/15 border border-amber-500/40 p-3 text-xs text-amber-200 leading-relaxed break-words overflow-hidden space-y-2.5"
                   >
-                    {aiError}
+                    <p>{aiError}</p>
+                    {aiNeedsNewTab && (
+                      <a
+                        href={typeof window !== 'undefined' ? window.location.href : '/'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-1.5 w-full px-3 py-2 min-h-[38px] rounded-xl bg-white text-black font-semibold hover:bg-zinc-200"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Otwórz aplikację w nowej karcie</span>
+                      </a>
+                    )}
                   </div>
                 ) : null}
 
